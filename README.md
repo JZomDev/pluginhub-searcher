@@ -45,8 +45,8 @@ This keeps page loads small while still searching the full text of every plugin.
 
 Two GitHub Actions workflows keep the site current:
 
-- **`updater.yml`** runs the fetcher, rebuilds the index if anything changed, commits the new plugin data, and deploys to GitHub Pages. It can be started manually from the Actions tab.
-- **`deploy.yml`** redeploys the site when code changes are pushed to `main`. The index isn't committed, so it is rebuilt from `plugins/data` on each deploy.
+- **`updater.yml`** runs the fetcher and, if anything changed, commits the new plugin data and starts `deploy.yml`. It can be started manually from the Actions tab.
+- **`deploy.yml`** redeploys the site when code changes are pushed to `main` or the updater starts it. The index isn't committed, so it is rebuilt from `plugins/data` on each deploy.
 
 ## License
 
