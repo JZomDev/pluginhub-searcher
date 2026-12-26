@@ -177,6 +177,35 @@ class FetchPluginSourcesTest(unittest.TestCase):
         self.assertEqual((self.data / "alpha" / "alpha.json").read_text(), "old alpha")
         self.assertEqual((self.data / "alpha" / "commit.txt").read_text(), OLD_COMMIT)
 
+    def test_failed_downloads_are_retried_on_the_next_run(self):
+        for name in ("alpha", "beta"):
+            self.save_plugin(name, OLD_COMMIT, f"old {name}")
+        (self.state / "previous.json").write_text(json.dumps([
+            fetcher.list_entry(listing(name)) for name in ("alpha", "beta")]))
+        (self.state / "previoushash.txt").write_text("old-sha")
+        repositories = {name: (NEW_COMMIT, f"https://github.com/me/{name}.git") for name in ("alpha", "beta", "added")}
+        urls = {name: f"https://github.com/me/{name}/archive/{NEW_COMMIT}.zip" for name in repositories}
+        archives = {url: archive(name, NEW_COMMIT, {f"{name}.java": f"new {name}"}) for name, url in urls.items()}
+        plugins = [listing(name, version="2.0") for name in repositories]
+
+        self.use(FakeHub("new-sha", plugins, repositories,
+                         {**archives, urls["alpha"]: b"not a zip", urls["added"]: b"not a zip"}))
+        stdout, stderr = self.run_fetcher()
+
+        self.assertEqual(stdout, "Updated plugins: beta\n")
+        self.assertIn("Could not update alpha", stderr)
+        self.assertIn("Could not update added", stderr)
+
+        # The hub itself hasn't changed, but the downloads work again.
+        hub = FakeHub("new-sha", plugins, repositories, archives)
+        self.use(hub)
+
+        self.assertEqual(self.run_fetcher(), ("Updated plugins: alpha, added\n", ""))
+        self.assertNotIn(urls["beta"], hub.requested)
+        for name in repositories:
+            self.assertEqual((self.data / name / "commit.txt").read_text(), NEW_COMMIT)
+        self.assertEqual(self.run_fetcher(), ("No updates found\n", ""))
+
     def test_skips_removal_when_too_many_plugins_would_go(self):
         for index in range(20):
             self.save_plugin(f"plugin-{index}", OLD_COMMIT, "kept")

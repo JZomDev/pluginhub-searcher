@@ -17,7 +17,7 @@ The project has two stages: a fetcher that keeps a local copy of plugin sources 
 3. For each changed plugin whose pinned commit differs from its `commit.txt`, downloads the repository archive at that commit and saves its `.java` files to `plugins/data/<plugin>/<plugin>.json`.
 4. Deletes the folders of plugins that were removed from the hub.
 
-If a plugin's repository has been deleted, a placeholder is stored so it isn't re-fetched on every run. If a download fails, the existing data is kept.
+If a plugin's repository has been deleted, a placeholder is stored so it isn't re-fetched on every run. If a download fails, the existing data is kept and the plugin is tried again on the next run.
 
 ### 2. Build the search index (`builders/build_reverse_index.py`)
 
