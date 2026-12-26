@@ -212,7 +212,7 @@
             }
         }
 
-        // Compressed index files are kept for the whole session (~95 MB when
+        // Compressed index files are kept for the whole session (~165 MB when
         // fully prefetched), so repeat lookups never touch the network.
         _compressed(name) {
             if (!this.compressed.has(name)) {

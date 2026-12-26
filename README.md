@@ -39,7 +39,7 @@ The browser loads only the manifest at startup. A search then:
 2. Intersects the posting lists to find candidate files.
 3. Fetches only the text chunks that hold those files and matches the query against them.
 
-This keeps page loads small while still searching the full text of every plugin.
+This keeps page loads small while still searching the full text of every plugin. Once you've run a search of your own, the rest of the index downloads in the background so later searches are faster.
 
 ## Automation
 

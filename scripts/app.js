@@ -189,7 +189,8 @@
         const search = () => {
             clearTimeout(entry.timer);
             entry.timer = null;
-            if (input.value.trim()) performSearch(entry);
+            // Visitors who only open the page or a shared link don't download the rest of the index.
+            if (input.value.trim()) performSearch(entry).then(startPrefetch);
             saveQueries();
         };
 
@@ -220,7 +221,7 @@
         lineCount.addEventListener('click', () => toggleDisclosure(entry, 'lines'));
         lineCount.addEventListener('keydown', event => disclosureKeydown(event, entry, 'lines'));
 
-        entry.initialSearch = initialQuery ? performSearch(entry) : Promise.resolve();
+        if (initialQuery) performSearch(entry);
         return entry;
     }
 
@@ -410,9 +411,10 @@
         indexStatusElement.textContent = text;
     }
 
-    // The full index downloads in the background and pauses during searches.
+    // The full index downloads in the background once the visitor has searched
+    // for something themselves, and pauses during searches.
     function startPrefetch() {
-        if (prefetchStarted) return;
+        if (prefetchStarted || !searcher.manifest) return;
         prefetchStarted = true;
         searcher.prefetch((done, total, failed, paused) => {
             const percent = Math.floor(done / total * 100);
@@ -475,13 +477,10 @@
         }).catch(error => console.warn('Install counts unavailable:', error));
         const restored = restoreQueries();
         showQueries(restored.length ? restored : ['Toa Keris Cam']);
-        const initialSearches = [...entriesElement.children].map(element => element._searchEntry.initialSearch);
-        // The rest of the index downloads only after the page's own queries finish.
         Promise.all([indexReady, activePluginsReady]).then(() => {
             const active = searcher.manifest.plugins.filter(([plugin]) => isPluginActive(plugin)).length;
             pluginCountElement.textContent = ` Currently ${active.toLocaleString()} active.`;
-            if (!prefetchStarted) showIndexProgress(0, 'paused', 'Index 0%, paused for search');
-            return Promise.allSettled(initialSearches).then(startPrefetch);
+            if (!prefetchStarted) indexStatusElement.textContent = '';
         }).catch(error => {
             const entry = entriesElement.firstElementChild._searchEntry;
             indexStatusElement.textContent = 'Index failed to load';
