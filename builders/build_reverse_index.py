@@ -20,7 +20,7 @@ import shutil
 import struct
 import sys
 from array import array
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 FORMAT_VERSION = 2
@@ -46,7 +46,14 @@ def _write_varint(output, value):
 
 
 def _gzip(data):
-    return gzip.compress(data, compresslevel=9, mtime=0)
+    # Level 9 takes several times longer on posting shards and saves only about 1%.
+    return gzip.compress(data, compresslevel=6, mtime=0)
+
+
+def _write_gzip(path, data):
+    payload = _gzip(data)
+    path.write_bytes(payload)
+    return payload
 
 
 def _load_plugin(json_path):
@@ -98,15 +105,18 @@ def build_index(source_dir, output_dir, workers=None):
     chunk = []
     chunk_bytes = 0
     file_count = 0
-    digest = hashlib.sha256()
+    # gzip releases the GIL, so threads compress in parallel while this one carries on.
+    writers = ThreadPoolExecutor(worker_count)
+    chunk_writes = []
+    shard_writes = []
 
     def flush_chunk():
         nonlocal chunk, chunk_bytes
         if not chunk:
             return
-        payload = _gzip(json.dumps(chunk, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        (output_dir / "chunks" / f"{len(chunk_first_files) - 1:04d}.bin").write_bytes(payload)
-        digest.update(payload)
+        data = json.dumps(chunk, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        path = output_dir / "chunks" / f"{len(chunk_first_files) - 1:04d}.bin"
+        chunk_writes.append(writers.submit(_write_gzip, path, data))
         chunk = []
         chunk_bytes = 0
 
@@ -139,7 +149,6 @@ def build_index(source_dir, output_dir, workers=None):
     shards = [[] for _ in range(SHARD_COUNT)]
     for gram in sorted(postings):
         shards[shard_of(gram)].append(gram)
-    shard_bytes = 0
     for shard_index, grams in enumerate(shards):
         table = bytearray(struct.pack("<I", len(grams)))
         body = bytearray()
@@ -151,10 +160,14 @@ def build_index(source_dir, output_dir, workers=None):
                 _write_varint(body, file_id - previous)
                 previous = file_id
             table += GRAM_ENTRY.pack(gram, len(posting), len(body) - start)
-        payload = _gzip(bytes(table + body))
-        (output_dir / "shards" / f"{shard_index:04d}.bin").write_bytes(payload)
-        digest.update(payload)
-        shard_bytes += len(payload)
+        path = output_dir / "shards" / f"{shard_index:04d}.bin"
+        shard_writes.append(writers.submit(_write_gzip, path, bytes(table + body)))
+
+    # Hashed in file order, so the build id doesn't depend on which write finishes first.
+    digest = hashlib.sha256()
+    for write in chunk_writes + shard_writes:
+        digest.update(write.result())
+    writers.shutdown()
 
     manifest = {
         "version": FORMAT_VERSION,
@@ -167,7 +180,6 @@ def build_index(source_dir, output_dir, workers=None):
     manifest_payload = _gzip(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     (output_dir / "manifest.bin").write_bytes(manifest_payload)
 
-    chunk_size = sum(path.stat().st_size for path in (output_dir / "chunks").iterdir())
     return {
         "output": output_dir,
         "plugins": len(plugins),
@@ -175,8 +187,8 @@ def build_index(source_dir, output_dir, workers=None):
         "grams": len(postings),
         "chunks": len(chunk_first_files),
         "manifestBytes": len(manifest_payload),
-        "shardBytes": shard_bytes,
-        "chunkBytes": chunk_size,
+        "shardBytes": sum(len(write.result()) for write in shard_writes),
+        "chunkBytes": sum(len(write.result()) for write in chunk_writes),
         "workers": worker_count,
     }
 
