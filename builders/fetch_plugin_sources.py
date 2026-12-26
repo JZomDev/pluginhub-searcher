@@ -15,6 +15,9 @@ Each run:
      to <plugins-data-dir>/<name>/<name>.json.
   4. Deletes folders of plugins no longer on the hub.
 
+A plugin that fails to download keeps its existing data and is tried again on
+the next run.
+
 Prints "No updates found" when there is nothing to do; the updater workflow
 relies on that exact output. Otherwise prints which plugins were updated and
 removed, which the workflow uses as its commit message.
@@ -162,25 +165,26 @@ def read_previous_list(state_dir):
 
 
 def changed_listings(state_dir, version):
-    """Return (new or changed entries, names on the hub); names is None if the list can't be read."""
+    """Return (new or changed entries, current list, previous list); current is None if it can't be read."""
     status, body = http_get(PLUGIN_LIST_ROOT + version + "_full.js")
     if status != 200:
-        return [], None
+        return [], None, []
     # The list follows a binary signature; numbers are kept as their literal text.
     text = body.decode("utf-8", errors="replace").replace("\r", "").replace("\n", "")
     plugin_list = json.loads(text[text.index('{"display":['):], parse_int=str, parse_float=str)
     current = [list_entry(entry) for entry in plugin_list["display"]]
-    names = {entry.get("internalName") for entry in current}
-
     previous = read_previous_list(state_dir)
     seen = {listing_key(entry) for entry in previous}
     changed = [entry for entry in current if listing_key(entry) not in seen]
-    # Also saved when plugins are removed, so one that returns unchanged is fetched again.
-    removed = any(entry.get("internalName") not in names for entry in previous)
-    if changed or removed:
-        os.makedirs(state_dir, exist_ok=True)
-        write_text(os.path.join(state_dir, PREVIOUS_LIST), gson_json(current))
-    return changed, names
+    return changed, current, previous
+
+
+def save_list(state_dir, current, previous, failed):
+    """Save the plugin list, leaving failed plugins as they were so the next run tries them again."""
+    before = {entry.get("internalName"): entry for entry in previous}
+    entries = [before.get(entry.get("internalName")) if entry.get("internalName") in failed else entry
+               for entry in current]
+    write_text(os.path.join(state_dir, PREVIOUS_LIST), gson_json([entry for entry in entries if entry]))
 
 
 def plugins_not_on_hub(data_dir, names):
@@ -233,7 +237,10 @@ def archive_sources(archive, plugin_path, name, commit):
 
 
 def update_plugin(data_dir, name):
-    """Fetch one plugin's sources if its pinned commit changed. Returns its name if it was updated."""
+    """Fetch one plugin's sources if its pinned commit changed.
+
+    Returns its name if it was updated, "" if there was nothing new, or None if it failed.
+    """
     plugin_dir = os.path.join(data_dir, name)
     try:
         commit, repository = plugin_descriptor(name)
@@ -267,7 +274,7 @@ def update_plugin(data_dir, name):
     except Exception as error:  # noqa: BLE001 - one plugin failing mustn't stop the rest
         # Existing data is kept, so a failed download never removes a plugin's sources.
         warn(f"Could not update {name}: {error}")
-        return ""
+        return None
 
     shutil.rmtree(plugin_dir, ignore_errors=True)
     os.makedirs(plugin_dir)
@@ -286,16 +293,22 @@ def run(data_dir, state_dir):
         say(NO_UPDATES)
         return
 
-    changed, names = changed_listings(state_dir, runelite_version())
+    changed, current, previous = changed_listings(state_dir, runelite_version())
+    names = {entry.get("internalName") for entry in current or []}
     removed = plugins_not_on_hub(data_dir, names)
     if not changed and not removed:
+        # Forget plugins that left the list, so one that returns unchanged is fetched again.
+        if names and any(entry.get("internalName") not in names for entry in previous):
+            save_list(state_dir, current, previous, failed=())
         # previoushash.txt isn't saved: the plugin list can lag behind a hub commit.
         say(NO_UPDATES)
         return
 
     to_check = [entry["internalName"] for entry in changed if entry.get("internalName")]
     with ThreadPoolExecutor(DOWNLOAD_WORKERS) as pool:
-        updated = [name for name in pool.map(lambda name: update_plugin(data_dir, name), to_check) if name]
+        results = dict(zip(to_check, pool.map(lambda name: update_plugin(data_dir, name), to_check)))
+    updated = [name for name, result in results.items() if result]
+    failed = {name for name, result in results.items() if result is None}
 
     if updated or not removed:
         say("Updated content" if len(updated) > 10 else "Updated plugins: " + ", ".join(updated))
@@ -306,7 +319,10 @@ def run(data_dir, state_dir):
     for name in removed:
         shutil.rmtree(os.path.join(data_dir, name), ignore_errors=True)
 
-    write_text(os.path.join(state_dir, PREVIOUS_HASH), sha)
+    save_list(state_dir, current, previous, failed)
+    # Without the new hash, the next run checks the hub again even if it hasn't changed.
+    if not failed:
+        write_text(os.path.join(state_dir, PREVIOUS_HASH), sha)
 
 
 def main(argv):
